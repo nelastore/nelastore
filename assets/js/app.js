@@ -38,97 +38,46 @@
   const leer = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } };
   const guardar = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* modo privado */ } };
   const prod = (id) => PRODUCTOS.find((p) => p.id === id);
-  const precioCon = (p, varNombre) => {
-    const o = p.variantes?.opciones.find((x) => x.nombre === varNombre);
-    return p.precio + (o?.extra || 0);
-  };
+  // Opciones del producto: grupos (Color, Talla...) con valores. sel = { "Color": "Canela", "Talla": "M" }
+  const grupos = (p) => p.opciones || [];
+  const selInicial = (p) => Object.fromEntries(grupos(p).map((g) => [g.titulo, g.valores[0].nombre]));
+  const valorDe = (p, titulo, nombre) => grupos(p).find((g) => g.titulo === titulo)?.valores.find((v) => v.nombre === nombre);
+  const precioCon = (p, sel = {}) => p.precio + Object.entries(sel).reduce((t, [k, v]) => t + (valorDe(p, k, v)?.extra || 0), 0);
+  const precioMin = (p) => p.precio + grupos(p).reduce((t, g) => t + Math.min(0, ...g.valores.map((v) => v.extra || 0)), 0);
+  const variaPrecio = (p) => grupos(p).some((g) => g.valores.some((v) => v.extra));
+  const selTexto = (sel = {}) => Object.entries(sel).map(([k, v]) => `${k}: ${v}`).join(" · ");
+  const foto = (p, i = 0) => (p.imgs && p.imgs[i]) || p.imgs?.[0] || { src: "", alt: "" };
   const fechaLarga = (d) => d.toLocaleDateString("es-CO", { day: "numeric", month: "long", year: "numeric" }) +
     " · " + d.toLocaleTimeString("es-CO", { hour: "numeric", minute: "2-digit" });
   const sinTildes = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
   /* ---------- estado ---------- */
-  let carrito = leer("nela_carrito", []).filter((i) => prod(i.id));
+  let carrito = leer("nela_carrito_v2", []).filter((i) => prod(i.id) && i.sel);
   let pedidos = leer("nela_pedidos", []);
   let filtro = "todo", busqueda = "", orden = "rel";
   let modalAbierto = false, cajonAbierto = false;
 
-  /* =========================================================
-     CANELA · la compañera de compra
-     ========================================================= */
-  const canela = $("#canela");
-  const burbuja = $("#canelaBurbuja");
-  const canelaMenu = $("#canelaMenu");
-  const canelaBtn = $("#canelaBtn");
-  let tBurbuja;
-  const dichos = new Set();
-
-  function canelaDice(msg, ms = 5200, unaVez) {
-    if (unaVez) { if (dichos.has(unaVez)) return; dichos.add(unaVez); }
-    clearTimeout(tBurbuja);
-    canelaMenu.hidden = true; canelaBtn.setAttribute("aria-expanded", "false");
-    burbuja.textContent = msg;
-    burbuja.classList.add("ver");
-    orejas();
-    tBurbuja = setTimeout(() => burbuja.classList.remove("ver"), ms);
-  }
-  function orejas() { canela.classList.remove("orejas"); void canela.offsetWidth; canela.classList.add("orejas"); }
-  function canelaFeliz(ms = 2600) { canela.classList.add("feliz"); setTimeout(() => canela.classList.remove("feliz"), ms); }
-  setInterval(() => { if (!document.hidden && Math.random() < .5) orejas(); }, 6000);
-
-  canelaBtn.addEventListener("click", () => {
-    const abierto = !canelaMenu.hidden;
-    canelaMenu.hidden = abierto;
-    canelaBtn.setAttribute("aria-expanded", String(!abierto));
-    burbuja.classList.remove("ver");
-    if (!abierto) { orejas(); canelaFeliz(1200); }
-  });
-  canelaMenu.addEventListener("click", (e) => {
-    const b = e.target.closest("button"); if (!b) return;
-    canelaMenu.hidden = true;
-    if (b.dataset.ir) document.querySelector(b.dataset.ir)?.scrollIntoView({ behavior: "smooth" });
-  });
-
-  // Mensajes según la sección que el cliente está viendo
-  const mensajesSeccion = {
-    combos: "Estos son mis favoritos. El Combo Bienvenida es perfecto para regalar 🎁",
-    tienda: "Toca cualquier producto para ver qué incluye 🐾",
-    historia: "Esta soy yo… un ojo azul, uno miel y todo el corazón 💛",
-    tallas: "Mide su cuello y deja espacio para dos dedos. ¡Así no falla!",
-    preguntas: "¿No encuentras tu respuesta? Tócame y te llevo a WhatsApp."
-  };
-  const obsSecciones = new IntersectionObserver((ents) => {
-    ents.forEach((en) => {
-      if (en.isIntersecting && !modalAbierto && !cajonAbierto) canelaDice(mensajesSeccion[en.target.id], 5200, en.target.id);
-    });
-  }, { threshold: .35 });
-  Object.keys(mensajesSeccion).forEach((id) => { const el = document.getElementById(id); if (el) obsSecciones.observe(el); });
-
-  setTimeout(() => canelaDice(carrito.length ? "¡Volviste! Tu carrito sigue aquí guardadito 🛍️" : "¡Guau! Soy Canela 🐾 Te acompaño en toda tu compra."), 1600);
-
-  let tInactivo;
-  function vigilarInactividad() {
-    clearTimeout(tInactivo);
-    tInactivo = setTimeout(() => {
-      if (carrito.length && !modalAbierto) canelaDice("¿Terminamos tu pedido? Tu carrito te espera 🛍️", 6000, "inactivo");
-    }, 40000);
-  }
-  ["scroll", "click", "keydown", "touchstart"].forEach((ev) => window.addEventListener(ev, vigilarInactividad, { passive: true }));
+  /* Canela ya no flota en pantalla: acompaña en el checkout y en la confirmación.
+     Los mensajes importantes salen como aviso (toast). */
+  const canelaDice = (msg, ms, importante) => { if (importante === true) toast(msg); };
+  const canelaFeliz = () => {};
 
   /* =========================================================
      CATÁLOGO
      ========================================================= */
-  const desde = (p) => (p.variantes && p.variantes.opciones.some((o) => o.extra) ? "Desde " : "");
+  const desde = (p) => (variaPrecio(p) ? "Desde " : "");
 
   function renderDestacados() {
     const lista = PRODUCTOS.filter((p) => p.destacado).sort((a, b) => a.destacado - b.destacado);
-    pintar($("#destacados"), html`${lista.map((p) => html`
+    pintar($("#destacados"), html`${lista.map((p, n) => html`
       <button class="dest reveal" data-ver="${p.id}" aria-label="Ver ${p.nombre}">
-        <div class="dest__img"><img src="${p.img}" alt="${p.alt}" loading="lazy"></div>
+        <div class="dest__img"><img src="${foto(p).src}" alt="${foto(p).alt}" loading="lazy"></div>
         <div class="dest__txt">
           ${p.etiqueta ? html`<span class="etiqueta">${ico("destello")} ${p.etiqueta}</span>` : ""}
           <h3>${p.nombre}</h3>
           <p>${p.resumen}</p>
-          <div class="dest__pie"><span class="precio">${desde(p)}${fmt(p.precio)}</span>
+          ${n === 0 && p.incluye?.length ? html`<ul class="incluye incluye--dest">${p.incluye.slice(0, 4).map((x) => html`<li>${ico("check")}<span>${x}</span></li>`)}</ul>` : ""}
+          <div class="dest__pie"><span class="precio">${desde(p)}${fmt(precioMin(p))}</span>
             <span class="btn btn--canela" style="padding:.7em 1.1em;min-height:42px">Ver ${ico("flecha")}</span></div>
         </div>
       </button>`)}`);
@@ -140,21 +89,23 @@
   }
   function renderGrid() {
     const q = sinTildes(busqueda.trim());
-    const lista = PRODUCTOS.filter((p) => (filtro === "todo" || p.categoria === filtro) &&
+    const lista = PRODUCTOS.filter((p) => (filtro === "todo" || p.categorias.includes(filtro)) &&
       (!q || sinTildes(p.nombre + " " + p.resumen + " " + (p.incluye || []).join(" ")).includes(q)));
-    if (orden === "asc") lista.sort((a, b) => a.precio - b.precio);
-    if (orden === "desc") lista.sort((a, b) => b.precio - a.precio);
+    if (orden === "asc") lista.sort((a, b) => precioMin(a) - precioMin(b));
+    if (orden === "desc") lista.sort((a, b) => precioMin(b) - precioMin(a));
     pintar($("#grid"), html`${lista.map((p, i) => html`
       <article class="card" style="animation-delay:${i * 60}ms">
-        <button class="card__img" data-ver="${p.id}" aria-label="Ver ${p.nombre}">
+        <button class="card__img ${p.imgs.length > 1 ? "card__img--doble" : ""}" data-ver="${p.id}" aria-label="Ver ${p.nombre}">
           ${p.etiqueta ? html`<span class="etiqueta etiqueta--img">${p.etiqueta}</span>` : ""}
-          <img src="${p.img}" alt="${p.alt}" loading="lazy">
+          <img src="${foto(p).src}" alt="${foto(p).alt}" loading="lazy">
+          ${p.imgs.length > 1 ? html`<img class="card__img2" src="${foto(p, 1).src}" alt="" loading="lazy">` : ""}
         </button>
         <div class="card__body">
           <h3>${p.nombre}</h3>
           <p>${p.resumen}</p>
+          ${grupos(p).filter((g) => g.tipo === "color").map((g) => html`<div class="mini-colores" aria-label="${g.titulo}">${g.valores.map((v) => html`<i style="--c:${v.color}" title="${v.nombre}"></i>`)}</div>`)}
           <div class="card__pie">
-            <span class="precio">${desde(p)}${fmt(p.precio)}</span>
+            <span class="precio">${desde(p)}${fmt(precioMin(p))}</span>
             <button class="agregar" data-ver="${p.id}" aria-label="Elegir ${p.nombre}">${ico("mas")} Elegir</button>
           </div>
         </div>
@@ -199,53 +150,75 @@
   /* ---------- ficha de producto ---------- */
   function abrirProducto(id) {
     const p = prod(id); if (!p) return;
-    let variante = p.variantes ? p.variantes.opciones[0].nombre : "";
+    const sel = selInicial(p);
     let cant = 1;
-    const esTalla = /talla/i.test(p.variantes?.titulo || "");
+    const tieneTalla = grupos(p).some((g) => /talla/i.test(g.titulo));
+    const imgs = p.imgs || [];
     abrirModal(html`
       <div class="ficha">
-        <div class="ficha__img"><img src="${p.img}" alt="${p.alt}"></div>
+        <div class="ficha__galeria">
+          <div class="galeria" id="galeria" tabindex="0" aria-label="Fotos de ${p.nombre}">
+            ${imgs.map((im) => html`<img src="${im.src}" alt="${im.alt}">`)}
+          </div>
+          ${imgs.length > 1 ? html`<div class="galeria__puntos" id="puntos">${imgs.map((im, i) => html`<button data-foto="${i}" aria-label="Foto ${i + 1}" aria-current="${String(i === 0)}"><img src="${im.src}" alt=""></button>`)}</div>` : ""}
+        </div>
         <div class="ficha__txt">
           ${p.etiqueta ? html`<span class="etiqueta">${ico("destello")} ${p.etiqueta}</span>` : ""}
           <h2>${p.nombre}</h2>
-          <div class="ficha__precio" id="fichaPrecio">${fmt(p.precio)}</div>
+          <div class="ficha__precio" id="fichaPrecio">${fmt(precioCon(p, sel))}</div>
           <p class="ficha__copy">${p.copy}</p>
           ${p.incluye?.length ? html`<p class="opciones__tit" style="margin:.3rem 0 0">Qué incluye</p>
             <ul class="incluye">${p.incluye.map((x) => html`<li>${ico("check")}<span>${x}</span></li>`)}</ul>` : ""}
-          ${p.variantes ? html`<div>
-            <div class="opciones__tit"><span>${p.variantes.titulo}</span>${esTalla ? html`<a href="#tallas" data-cerrar-ir>Guía de tallas</a>` : ""}</div>
-            <div class="opciones" role="group" aria-label="${p.variantes.titulo}">
-              ${p.variantes.opciones.map((o, i) => html`<button class="opcion" data-var="${o.nombre}" aria-pressed="${String(i === 0)}">${o.nombre}${o.extra ? html`<small>+${fmt(o.extra)}</small>` : ""}</button>`)}
-            </div></div>` : ""}
+          ${grupos(p).map((g) => html`<div class="grupo">
+            <div class="opciones__tit"><span>${g.titulo}: <b data-elegido="${g.titulo}">${sel[g.titulo]}</b></span>${/talla/i.test(g.titulo) ? html`<a href="#tallas" data-cerrar-ir>Guía de tallas</a>` : ""}</div>
+            <div class="opciones ${g.tipo === "color" ? "opciones--color" : ""}" role="group" aria-label="${g.titulo}">
+              ${g.valores.map((v, i) => g.tipo === "color"
+                ? html`<button class="swatch" data-grupo="${g.titulo}" data-valor="${v.nombre}" aria-pressed="${String(i === 0)}" aria-label="${v.nombre}" title="${v.nombre}" style="--c:${v.color}"></button>`
+                : html`<button class="opcion" data-grupo="${g.titulo}" data-valor="${v.nombre}" aria-pressed="${String(i === 0)}">${v.nombre}${v.extra ? html`<small>${v.extra > 0 ? "+" : "−"}${fmt(Math.abs(v.extra))}</small>` : ""}</button>`)}
+            </div></div>`)}
+          ${p.nota ? html`<p class="ficha__nota">${ico("hoja")} ${p.nota}</p>` : ""}
           <div class="ficha__acciones">
             <div class="qty" aria-label="Cantidad"><button data-q="-1" aria-label="Menos">${ico("menos")}</button><span id="fichaCant">1</span><button data-q="1" aria-label="Más">${ico("mas")}</button></div>
             <button class="btn btn--canela" id="btnAgregar">${ico("bolsa")} Añadir al carrito</button>
           </div>
-          <a href="#" class="btn btn--suave btn--bloque" id="btnPreguntar" data-wa="">${ico("wa")} ${esTalla ? "Pregunta por la talla de tu peludo" : "Pregúntanos por WhatsApp"}</a>
+          <a href="#" class="btn btn--suave btn--bloque" id="btnPreguntar" data-wa="">${ico("wa")} ${tieneTalla ? "Pregunta por la talla de tu peludo" : "Pregúntanos por WhatsApp"}</a>
           <div class="ficha__mini"><span>${ico("camion")} Domicilio en Cali: ${CFG.envio.tiempoCali}</span><span>${ico("regalo")} Empaque de regalo Nela</span></div>
         </div>
       </div>`);
     history.replaceState(null, "", "#producto=" + p.id);
     const btnPreg = $("#btnPreguntar");
     const actualizar = () => {
-      $("#fichaPrecio").textContent = fmt(precioCon(p, variante) * cant);
+      $("#fichaPrecio").textContent = fmt(precioCon(p, sel) * cant);
       $("#fichaCant").textContent = cant;
-      btnPreg.dataset.wa = `Hola Nela 🐾 Me interesa el *${p.nombre}*${variante ? ` (${p.variantes.titulo}: ${variante})` : ""}. ${esTalla ? "¿Me ayudas a elegir la talla? Mi peludo mide ___ cm de cuello." : "¿Me das más información?"}`;
+      $$("[data-elegido]", modalCont).forEach((b) => (b.textContent = sel[b.dataset.elegido]));
+      const det = selTexto(sel);
+      btnPreg.dataset.wa = `Hola Nela 🐾 Me interesa el *${p.nombre}*${det ? ` (${det})` : ""}. ${tieneTalla ? "¿Me ayudas a elegir la talla? Mi peludo mide ___ cm de cuello." : "¿Me das más información?"}`;
       enlazarWa(modalCont);
     };
     actualizar();
-    $$(".opcion", modalCont).forEach((b) => b.addEventListener("click", () => {
-      $$(".opcion", modalCont).forEach((x) => x.setAttribute("aria-pressed", "false"));
-      b.setAttribute("aria-pressed", "true"); variante = b.dataset.var; actualizar();
+    $$("[data-grupo]", modalCont).forEach((b) => b.addEventListener("click", () => {
+      $$(`[data-grupo="${CSS.escape(b.dataset.grupo)}"]`, modalCont).forEach((x) => x.setAttribute("aria-pressed", "false"));
+      b.setAttribute("aria-pressed", "true"); sel[b.dataset.grupo] = b.dataset.valor; actualizar();
     }));
     $$("[data-q]", modalCont).forEach((b) => b.addEventListener("click", () => {
       cant = Math.max(1, Math.min(20, cant + Number(b.dataset.q))); actualizar();
     }));
+    // galería: miniaturas y deslizamiento
+    const gal = $("#galeria");
+    $$("[data-foto]", modalCont).forEach((b) => b.addEventListener("click", () => {
+      gal.scrollTo({ left: gal.clientWidth * Number(b.dataset.foto), behavior: "smooth" });
+    }));
+    gal.addEventListener("scroll", () => {
+      const i = Math.round(gal.scrollLeft / gal.clientWidth);
+      $$("[data-foto]", modalCont).forEach((b) => b.setAttribute("aria-current", String(Number(b.dataset.foto) === i)));
+    }, { passive: true });
+    gal.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowRight" || e.key === "ArrowLeft") { e.preventDefault(); gal.scrollBy({ left: (e.key === "ArrowRight" ? 1 : -1) * gal.clientWidth, behavior: "smooth" }); }
+    });
     $("#btnAgregar").addEventListener("click", (e) => {
-      agregar(p.id, variante, cant, e.currentTarget);
+      agregar(p.id, { ...sel }, cant, e.currentTarget);
       cerrarModal();
     });
-    canelaDice(esTalla ? "¿Dudas con la talla? Mira la guía o escríbenos 📏" : p.categoria === "premios" ? "¡Estos son mis favoritos para premiar! 🍪" : "¡Qué buen gusto tienes! 💛", 4500);
   }
 
   /* =========================================================
@@ -253,14 +226,14 @@
      ========================================================= */
   const cajon = $("#cajon");
 
-  function guardarCarrito() { guardar("nela_carrito", carrito); renderCarrito(); }
+  function guardarCarrito() { guardar("nela_carrito_v2", carrito); renderCarrito(); }
   const contar = () => carrito.reduce((s, i) => s + i.cant, 0);
-  const subtotal = () => carrito.reduce((s, i) => { const p = prod(i.id); return p ? s + precioCon(p, i.variante) * i.cant : s; }, 0);
+  const subtotal = () => carrito.reduce((s, i) => { const p = prod(i.id); return p ? s + precioCon(p, i.sel) * i.cant : s; }, 0);
 
-  function agregar(id, variante, cant, origen) {
-    const key = id + "|" + variante;
+  function agregar(id, sel, cant, origen) {
+    const key = id + "|" + Object.values(sel).join("|");
     const it = carrito.find((i) => i.key === key);
-    if (it) it.cant = Math.min(20, it.cant + cant); else carrito.push({ key, id, variante, cant });
+    if (it) it.cant = Math.min(20, it.cant + cant); else carrito.push({ key, id, sel, cant });
     guardarCarrito();
     volarCorazon(origen);
     const b = $("#badge"); b.classList.remove("salta"); void b.offsetWidth; b.classList.add("salta");
@@ -306,10 +279,10 @@
     pintar(lista, html`${carrito.map((i) => {
       const p = prod(i.id);
       return html`<div class="item">
-        <img src="${p.img}" alt="">
-        <div><h4>${p.nombre}</h4>${i.variante ? html`<small>${p.variantes.titulo}: ${i.variante}</small>` : ""}
+        <img src="${foto(p).src}" alt="">
+        <div><h4>${p.nombre}</h4>${selTexto(i.sel) ? html`<small>${selTexto(i.sel)}</small>` : ""}
           <div class="qty"><button data-cq="-1" data-key="${i.key}" aria-label="Menos">${ico("menos")}</button><span>${i.cant}</span><button data-cq="1" data-key="${i.key}" aria-label="Más">${ico("mas")}</button></div></div>
-        <div class="item__der"><span class="precio">${fmt(precioCon(p, i.variante) * i.cant)}</span>
+        <div class="item__der"><span class="precio">${fmt(precioCon(p, i.sel) * i.cant)}</span>
           <button class="quitar" data-quitar="${i.key}" aria-label="Quitar ${p.nombre}">${ico("basura")}</button></div>
       </div>`;
     })}`);
@@ -347,7 +320,7 @@
     if (modalAbierto) cerrarModal();
     cajon.classList.add("abierto"); cajon.setAttribute("aria-hidden", "false");
     velo.hidden = false; document.body.classList.add("bloqueado"); cajonAbierto = true;
-    burbuja.classList.remove("ver"); canelaMenu.hidden = true; ocultarToast();
+    ocultarToast();
     setTimeout(() => cajon.querySelector("[data-cerrar]")?.focus({ preventScroll: true }), 60);
   }
   function cerrarCarrito(silencioso) {
@@ -376,7 +349,7 @@
     abrirModal(html`<div class="checkout">
       <h2>Finalizar compra</h2>
       ${pasosHtml(1)}
-      <div class="canela-tip"><svg aria-hidden="true"><use href="#i-hocico"/></svg><span>Cuéntame a quién y a dónde llevamos el pedido. Solo usamos estos datos para tu entrega.</span></div>
+      <div class="canela-tip"><span class="canela-tip__cara"><svg viewBox="12 10 186 186" aria-hidden="true"><use href="#canela-cara"/></svg></span><span><b>Canela te acompaña:</b> cuéntame a quién y a dónde llevamos el pedido. Solo usamos estos datos para tu entrega.</span></div>
       <form class="form" id="formDatos" novalidate>
         <div class="campo campo--ancho"><label for="f-nombre">Nombre completo <em>*</em></label><input id="f-nombre" name="nombre" autocomplete="name" required value="${v("nombre")}"><span class="msg"></span></div>
         <div class="campo"><label for="f-cel">Celular / WhatsApp <em>*</em></label><input id="f-cel" name="celular" type="tel" inputmode="tel" autocomplete="tel" placeholder="300 123 4567" required value="${v("celular")}"><span class="msg"></span></div>
@@ -420,7 +393,7 @@
     if (f.ciudadTipo === "Otra") chk("f-otra", (f.otraCiudad || "").trim().length >= 3, "Cuéntanos la ciudad de entrega.");
     chk("f-barrio", f.barrio.trim().length >= 2, "Escribe el barrio.");
     chk("f-dir", f.direccion.trim().length >= 5, "Escribe la dirección completa.");
-    if (!ok) { $("#" + primero).focus(); canelaDice("Uy, falta un datico. Te lo marqué en rojo 🐾", 3500); return false; }
+    if (!ok) { $("#" + primero).focus(); canelaDice("Uy, falta un datico. Te lo marqué en rojo 🐾", 3500, true); return false; }
     datos = { ...datos, ...f, celular: cel, ciudad: f.ciudadTipo === "Otra" ? f.otraCiudad.trim() : "Cali" };
     guardar("nela_cliente", datos);
     return true;
@@ -443,11 +416,11 @@
           ${pg.transferencia.activo ? html`<label class="metodo"><input type="radio" name="metodo" value="transferencia" ${metodo === "transferencia" ? "checked" : ""}><span><b>${pg.transferencia.titulo}</b><small>${pg.transferencia.detalle}</small></span></label>` : ""}
           ${pg.contraentrega.activo ? html`<label class="metodo ${enCali ? "" : "desactivado"}"><input type="radio" name="metodo" value="contraentrega" ${metodo === "contraentrega" && enCali ? "checked" : ""} ${enCali ? "" : "disabled"}><span><b>${pg.contraentrega.titulo}</b><small>${enCali ? pg.contraentrega.detalle : "Disponible solo para entregas en Cali"}</small></span></label>` : ""}
         </div>
-        <label class="check"><input type="checkbox" name="regalo" id="f-regalo" ${datos.regalo ? "checked" : ""}> <span><b>Es para regalo</b> · lo envolvemos con papel seda Nela y una tarjeta con tu mensaje.</span></label>
-        <div class="campo campo--ancho" id="campoMensaje" ${datos.regalo ? "" : "hidden"}><label for="f-msg">Mensaje para la tarjeta</label><textarea id="f-msg" name="mensajeRegalo" maxlength="180" placeholder="¡Bienvenido a casa, Toby! Con amor, la tía Sofi">${v("mensajeRegalo")}</textarea></div>
+        <label class="check"><input type="checkbox" name="regalo" id="f-regalo" ${datos.regalo ? "checked" : ""}> <span><b>¿Es un regalo?</b> · lo envolvemos con papel seda Nela y una tarjeta dedicatoria con tu mensaje.</span></label>
+        <div class="campo campo--ancho" id="campoMensaje" ${datos.regalo ? "" : "hidden"}><label for="f-msg">Tarjeta dedicatoria</label><textarea id="f-msg" name="mensajeRegalo" maxlength="180" placeholder="¡Bienvenido a casa, Toby! Con amor, la tía Sofi">${v("mensajeRegalo")}</textarea></div>
         <div class="campo campo--ancho"><label for="f-notas">Notas del pedido</label><textarea id="f-notas" name="notas" maxlength="300" placeholder="Raza, color preferido, cualquier detalle…">${v("notas")}</textarea></div>
         <div class="resumen">
-          ${carrito.map((i) => { const p = prod(i.id); return html`<div class="resumen__item"><span>${i.cant} × ${p.nombre}${i.variante ? html` <small>(${i.variante})</small>` : ""}</span><b>${fmt(precioCon(p, i.variante) * i.cant)}</b></div>`; })}
+          ${carrito.map((i) => { const p = prod(i.id); return html`<div class="resumen__item"><span>${i.cant} × ${p.nombre}${selTexto(i.sel) ? html` <small>(${Object.values(i.sel).join(", ")})</small>` : ""}</span><b>${fmt(precioCon(p, i.sel) * i.cant)}</b></div>`; })}
           <hr>
           <div class="resumen__item"><span>Subtotal</span><b>${fmt(sub)}</b></div>
           <div class="resumen__item"><span>Envío a ${datos.ciudad}</span><b>${textoEnvio(envio)}</b></div>
@@ -465,7 +438,7 @@
     $("#btnConfirmar").addEventListener("click", () => {
       if (!$("#f-acepta").checked) {
         $("#checkDatos").animate([{ transform: "translateX(0)" }, { transform: "translateX(-8px)" }, { transform: "translateX(8px)" }, { transform: "translateX(0)" }], { duration: 350 });
-        canelaDice("Necesito que marques la autorización de datos para continuar 🙏", 4000); return;
+        canelaDice("Marca la autorización de datos para continuar 🙏", 4000, true); return;
       }
       leerPago(); confirmarPedido(envio);
     });
@@ -499,7 +472,7 @@
         nombre: datos.nombre.trim(), celular: datos.celular, correo: v("correo").trim(), documento: v("documento").trim(),
         ciudad: datos.ciudad, barrio: datos.barrio.trim(), direccion: datos.direccion.trim(), indicaciones: v("indicaciones").trim()
       },
-      items: carrito.map((i) => { const p = prod(i.id); return { nombre: p.nombre, variante: i.variante, varTitulo: p.variantes?.titulo || "", cant: i.cant, unit: precioCon(p, i.variante) }; }),
+      items: carrito.map((i) => { const p = prod(i.id); return { nombre: p.nombre, detalle: selTexto(i.sel), cant: i.cant, unit: precioCon(p, i.sel) }; }),
       subtotal: subtotal(),
       envio, metodo: datos.metodo, regalo: datos.regalo, mensajeRegalo: datos.mensajeRegalo, notas: datos.notas
     };
@@ -514,6 +487,8 @@
   /* =========================================================
      COMPROBANTE
      ========================================================= */
+  const detalleItem = (i) => i.detalle || (i.variante ? `${i.varTitulo}: ${i.variante}` : "");
+
   function textoWhatsApp(p) {
     const c = p.cliente, l = [];
     l.push(`¡Hola Nela! 🐾 Quiero confirmar mi pedido *${p.codigo}*`, `📅 ${fechaLarga(new Date(p.fecha))}`, "");
@@ -523,7 +498,7 @@
     l.push(`📍 ${c.direccion}, ${c.barrio}, ${c.ciudad}`);
     if (c.indicaciones) l.push(`    ${c.indicaciones}`);
     l.push("", "🛍️ *Productos*");
-    p.items.forEach((i) => l.push(`• ${i.cant} × ${i.nombre}${i.variante ? ` (${i.variante})` : ""} — ${fmt(i.unit * i.cant)}`));
+    p.items.forEach((i) => l.push(`• ${i.cant} × ${i.nombre}${detalleItem(i) ? ` (${detalleItem(i)})` : ""} — ${fmt(i.unit * i.cant)}`));
     l.push("", `Subtotal: ${fmt(p.subtotal)}`, `Envío: ${textoEnvio(p.envio)}`, `*Total: ${fmt(p.total)}${p.envio === null ? " + envío" : ""}*`);
     l.push("", `💳 Pago: ${p.metodo === "contraentrega" ? "Contraentrega" : "Transferencia"}`);
     if (p.regalo) l.push(`🎁 Para regalo${p.mensajeRegalo ? `: "${p.mensajeRegalo}"` : ""}`);
@@ -563,7 +538,7 @@
         <p class="cp__tit">Detalle del pedido</p>
         <table class="cp__tabla">
           <thead><tr><th>Producto</th><th class="num">Cant.</th><th class="num">Valor</th></tr></thead>
-          <tbody>${p.items.map((i) => html`<tr><td>${i.nombre}${i.variante ? html`<br><small style="color:var(--cafe-60)">${i.varTitulo}: ${i.variante}</small>` : ""}</td><td class="num">${i.cant}</td><td class="num">${fmt(i.unit * i.cant)}</td></tr>`)}</tbody>
+          <tbody>${p.items.map((i) => html`<tr><td>${i.nombre}${detalleItem(i) ? html`<br><small style="color:var(--cafe-60)">${detalleItem(i)}</small>` : ""}</td><td class="num">${i.cant}</td><td class="num">${fmt(i.unit * i.cant)}</td></tr>`)}</tbody>
         </table>
         <div class="cp__tot">
           <div class="fila"><span>Subtotal</span><span>${fmt(p.subtotal)}</span></div>
@@ -583,11 +558,10 @@
   }
 
   function mostrarComprobante(p, recien) {
-    const caraCanela = $(".canela__svg").cloneNode(true);
     abrirModal(html`
       ${recien ? html`<div class="exito">
         <div class="exito__pasos">${pasosHtml(3)}</div>
-        <div class="exito__canela" id="exitoCanela"></div>
+        <div class="exito__canela"><svg viewBox="12 10 186 186" aria-hidden="true"><use href="#canela-feliz"/></svg></div>
         <h2>¡Pedido creado!</h2>
         <p>Tu código es <b>${p.codigo}</b>. Último paso: envíanos el pedido por WhatsApp para confirmarlo y empezar a prepararlo con amor.</p>
       </div>` : ""}
@@ -601,9 +575,6 @@
         </div>
       </div>`);
     if (recien) {
-      caraCanela.querySelector(".c-ojos").style.opacity = 0;
-      caraCanela.querySelector(".c-felices").style.opacity = 1;
-      $("#exitoCanela").appendChild(caraCanela);
       lanzarConfeti();
       canelaFeliz(4000);
       setTimeout(() => canelaDice("¡Pedido listo! Envíalo por WhatsApp y lo preparamos con amor 💛", 7000), 600);
@@ -661,7 +632,7 @@
     ["¿Cuánto cuesta el envío y cuánto demora?", html`<p>En Cali el domicilio tiene tarifa fija de <b>${fmt(CFG.envio.tarifaCali)}</b> y llega en ${CFG.envio.tiempoCali}. Para otras ciudades enviamos por transportadora: te cotizamos el envío por WhatsApp y el tiempo suele ser de ${CFG.envio.tiempoNacional}.</p>`],
     ["¿Recibo factura?", html`<p>Nela es un emprendimiento de persona natural. Con cada compra recibes un <b>comprobante de pedido</b> con tu código, tus datos y el detalle de lo que compraste. No es una factura de venta.</p>`],
     ["¿Y si la talla no le queda?", html`<p>Escríbenos dentro de los 5 días siguientes a la entrega. Si el producto está sin uso y con su empaque, te lo cambiamos por otra talla (el envío del cambio corre por tu cuenta). Mira <a href="#" data-modal="cambios">cambios y devoluciones</a>.</p>`],
-    ["¿Puedo enviarlo como regalo?", html`<p>¡Claro! Al finalizar la compra marca <b>Es para regalo</b>, escribe el mensaje para la tarjeta y pon la dirección de quien lo recibe.</p>`],
+    ["¿Puedo enviarlo como regalo?", html`<p>¡Claro! Al finalizar la compra marca <b>¿Es un regalo?</b>, escribe tu tarjeta dedicatoria y pon la dirección de quien lo recibe. Mira también la sección <b>Para regalar</b>.</p>`],
     ["¿Dónde veo mi pedido después?", html`<p>En <a href="#" data-mis-pedidos>Mis pedidos</a> quedan los comprobantes que hiciste desde el mismo celular o computador. También puedes escribirnos con tu código.</p>`]
   ];
   function renderFaq() {
@@ -678,7 +649,7 @@
     cambios: html`<div class="info"><h2>Cambios y devoluciones</h2>
       <ul><li><b>Cambios de talla:</b> dentro de los 5 días siguientes a la entrega, con el producto sin uso y en su empaque.</li>
       <li><b>Producto con defecto:</b> escríbenos con fotos dentro de los 5 días siguientes a la entrega y lo solucionamos sin costo.</li>
-      <li><b>Premios y snacks:</b> por higiene no tienen cambio una vez abiertos.</li>
+      <li><b>Cremita, cepillos de dientes y productos de higiene:</b> por higiene no tienen cambio una vez abiertos.</li>
       <li>Para cualquier caso escríbenos por WhatsApp con tu código de pedido.</li></ul></div>`
   };
 
@@ -712,7 +683,7 @@
   velo.addEventListener("click", () => { if (cajonAbierto) cerrarCarrito(); else cerrarModal(); });
   modal.addEventListener("click", (e) => { if (e.target === modal) cerrarModal(); });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { if (cajonAbierto) cerrarCarrito(); else if (modalAbierto) cerrarModal(); canelaMenu.hidden = true; }
+    if (e.key === "Escape") { if (cajonAbierto) cerrarCarrito(); else if (modalAbierto) cerrarModal(); }
   });
 
   // menú móvil
